@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Calendar + Clock</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  display: flex; justify-content: center; align-items: center;
+  min-height: 100vh; background: #0a0a0f;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  color: #e0e0e0;
+}
+.panel {
+  background: #12121a;
+  padding: 2rem 2.5rem;
+  border-radius: 1.5rem;
+  box-shadow: 0 0 40px rgba(0,255,136,0.06);
+  border: 1px solid rgba(0,255,136,0.1);
+  text-align: center;
+  min-width: 420px;
+}
+.time {
+  font-size: 4rem; font-weight: 300; letter-spacing: 4px;
+  color: #00ff88; margin-bottom: 0.25rem;
+}
+.date-line {
+  font-size: 1.1rem; opacity: 0.6; margin-bottom: 1.5rem; letter-spacing: 1px;
+}
+.nav {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 1rem;
+}
+.nav button, .setbtn {
+  background: none; border: 1px solid rgba(0,255,136,0.2);
+  color: #00ff88; padding: 0.3rem 0.8rem; border-radius: 0.4rem;
+  cursor: pointer; font-size: 1rem;
+}
+.nav button:hover, .setbtn:hover { background: rgba(0,255,136,0.1); }
+.nav .label { font-size: 1.3rem; letter-spacing: 1px; }
+table { width: 100%; border-collapse: collapse; }
+th {
+  font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px;
+  opacity: 0.4; padding: 0.4rem 0; font-weight: 400;
+}
+td {
+  padding: 0.5rem 0; font-size: 0.95rem; border-radius: 0.3rem;
+  width: 14.28%;
+}
+td.today { background: #00ff88; color: #0a0a0f; font-weight: 600; border-radius: 50%; }
+td.other { opacity: 0.2; }
+td.weekend { opacity: 0.5; }
+td.weekend.today { opacity: 1; }
+.set-row {
+  display: flex; gap: 0.4rem; justify-content: center; align-items: center;
+  margin-top: 1rem; flex-wrap: wrap;
+}
+.set-row input {
+  background: #1a1a28; border: 1px solid rgba(0,255,136,0.15);
+  color: #00ff88; padding: 0.3rem 0.4rem; border-radius: 0.3rem;
+  width: 3.2rem; text-align: center; font-size: 0.85rem;
+}
+.set-row input:focus { outline: none; border-color: #00ff88; }
+.set-row label { font-size: 0.75rem; opacity: 0.5; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="time" id="time">--:--:--</div>
+  <div class="date-line" id="dateLine">---</div>
+  <div class="nav">
+    <button id="prevY">&laquo;</button>
+    <button id="prevM">&lsaquo;</button>
+    <span class="label" id="calLabel">---</span>
+    <button id="nextM">&rsaquo;</button>
+    <button id="nextY">&raquo;</button>
+  </div>
+  <table><tbody id="calBody"></tbody></table>
+  <div class="set-row">
+    <label>Y <input type="number" id="inY" value="2026"></label>
+    <label>M <input type="number" id="inM" min="1" max="12" value="6"></label>
+    <label>D <input type="number" id="inD" min="1" max="31" value="19"></label>
+    <label>H <input type="number" id="inH" min="0" max="23" value="12"></label>
+    <label>m <input type="number" id="inMin" min="0" max="59" value="0"></label>
+    <label>s <input type="number" id="inS" min="0" max="59" value="0"></label>
+    <button class="setbtn" id="setBtn">Set</button>
+    <button class="setbtn" id="nowBtn">Now</button>
+  </div>
+</div>
+<script>
+/* ---- pure-math helpers (no Date API) ---- */
+const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MONTHS = ['January','February','March','April','May','June',
+                'July','August','September','October','November','December'];
+const MD = [31,28,31,30,31,30,31,31,30,31,30,31];
+const isLeap = y => (y % 400 === 0) || (y % 4 === 0 && y % 100 !== 0);
+const pad = n => String(n).padStart(2,'0');
+const dim = (m, y) => MD[m] + (m === 1 && isLeap(y) ? 1 : 0);
+
+/* days since epoch for a given date (proleptic Gregorian) */
+function daysFromEpoch(y, m, d) {
+  let total = 0;
+  for (let Y = 1970; Y < y; Y++) total += isLeap(Y) ? 366 : 365;
+  for (let M = 0; M < m; M++) total += dim(M, y);
+  return total + (d - 1);
+}
+
+/* first day-of-week of month using Zeller (0=Sun) */
+function monthDow(m, y) {
+  let mm = m, yy = y;
+  if (mm < 2) { mm += 12; yy--; }
+  const q = 1, K = yy % 100, J = Math.floor(yy / 100);
+  return (q + Math.floor(13*(mm+1)/5) + K + Math.floor(K/4) + Math.floor(J/4) - 2*J + 7) % 7;
+}
+
+/* ---- state ---- */
+let viewY, viewM;
+let curY, curM, curD, curH, curMin, curS;
+let offsetMs = 0; /* ms offset from "now" when user sets time */
+let usingCustom = false;
+let customBase = 0; /* epoch ms when Set was pressed */
+let realBase = 0;   /* real Date.now() when Set was pressed */
+
+function getCurMs() {
+  if (!usingCustom) return Date.now();
+  return realBase + (Date.now() - realBase) + offsetMs;
+}
+
+function advance() {
+  const ms = getCurMs();
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  const days = Math.floor(h / 24);
+  curH = h % 24; curMin = m % 60; curS = s % 60;
+
+  let rem = days, yr = 1970;
+  for (;;) { const diy = isLeap(yr) ? 366 : 365; if (rem < diy) break; rem -= diy; yr++; }
+  curY = yr;
+  let mo = 0;
+  for (; mo < 12; mo++) { const d = dim(mo, yr); if (rem < d) break; rem -= d; }
+  curM = mo; curD = rem + 1;
+  const dow = (days + 4) % 7;
+
+  document.getElementById('time').textContent =
+    `${pad(curH)}:${pad(curMin)}:${pad(curS)}`;
+  document.getElementById('dateLine').textContent =
+    `${DAYS[dow]}, ${MONTHS[curM]} ${curD}, ${curY}`;
+
+  /* sync view to current month if not navigating */
+  if (viewY === undefined || !document.querySelector('.nav button:focus')) {
+    viewY = curY; viewM = curM;
+  }
+  renderCal();
+}
+
+function renderCal() {
+  if (viewY === undefined) { viewY = curY; viewM = curM; }
+  document.getElementById('calLabel').textContent = `${MONTHS[viewM]} ${viewY}`;
+
+  const startDow = monthDow(viewM, viewY);
+  const daysInMonth = dim(viewM, viewY);
+  const prevDays = dim((viewM + 11) % 12, viewM === 0 ? viewY - 1 : viewY);
+
+  let html = '';
+  const cell = (v, cls) => `<td${cls ? ` class="${cls}"` : ''}>${v}</td>`;
+
+  html += '<tr>';
+  for (let i = 0; i < 7; i++)
+    html += `<th>${['Su','Mo','Tu','We','Th','Fr','Sa'][i]}</th>`;
+  html += '</tr>';
+
+  let r = [], dow = startDow;
+  for (let i = 0; i < startDow; i++) {
+    const w = i === 0 || i === 6;
+    r.push(cell(prevDays - startDow + i + 1, `other${w?' weekend':''}`));
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const isToday = (d === curD && viewM === curM && viewY === curY);
+    const w = dow === 0 || dow === 6;
+    let cls = isToday ? 'today' : '';
+    if (w && !isToday) cls = 'weekend';
+    r.push(cell(d, cls));
+    dow = (dow + 1) % 7;
+    if (dow === 0 || d === daysInMonth) {
+      if (d === daysInMonth) {
+        let nxt = 1;
+        while (r.length % 7 !== 0) {
+          const w2 = dow === 0 || dow === 6;
+          r.push(cell(nxt++, `other${w2?' weekend':''}`));
+          dow = (dow + 1) % 7;
+        }
+      }
+      html += '<tr>' + r.join('') + '</tr>';
+      r = [];
+    }
+  }
+  document.getElementById('calBody').innerHTML = html;
+}
+
+function doSet() {
+  const y = +document.getElementById('inY').value;
+  const m = +document.getElementById('inM').value - 1;
+  const d = +document.getElementById('inD').value;
+  const h = +document.getElementById('inH').value;
+  const mi = +document.getElementById('inMin').value;
+  const s = +document.getElementById('inS').value;
+
+  const days = daysFromEpoch(y, m, d);
+  const targetMs = days * 86400000 + h * 3600000 + mi * 60000 + s * 1000;
+
+  usingCustom = true;
+  realBase = Date.now();
+  customBase = targetMs;
+  offsetMs = targetMs - realBase;
+
+  viewY = y; viewM = m;
+  advance();
+}
+
+function doNow() {
+  usingCustom = false;
+  viewY = undefined;
+  advance();
+}
+
+/* nav buttons keep view but don't affect running time */
+document.getElementById('prevY').onclick = () => { viewY--; renderCal(); };
+document.getElementById('nextY').onclick = () => { viewY++; renderCal(); };
+document.getElementById('prevM').onclick = () => { viewM--; if (viewM < 0) { viewM = 11; viewY--; } renderCal(); };
+document.getElementById('nextM').onclick = () => { viewM++; if (viewM > 11) { viewM = 0; viewY++; } renderCal(); };
+document.getElementById('setBtn').onclick = doSet;
+document.getElementById('nowBtn').onclick = doNow;
+
+/* pre-fill inputs with current time */
+(() => {
+  const n = Date.now();
+  const s = Math.floor(n / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  const d = Math.floor(h / 24);
+  let rem = d, yr = 1970;
+  for (;;) { const diy = isLeap(yr) ? 366 : 365; if (rem < diy) break; rem -= diy; yr++; }
+  let mo = 0;
+  for (; mo < 12; mo++) { const dd = dim(mo, yr); if (rem < dd) break; rem -= dd; }
+  document.getElementById('inY').value = yr;
+  document.getElementById('inM').value = mo + 1;
+  document.getElementById('inD').value = rem + 1;
+  document.getElementById('inH').value = h % 24;
+  document.getElementById('inMin').value = m % 60;
+  document.getElementById('inS').value = s % 60;
+})();
+
+advance();
+setInterval(advance, 1000);
+</script>
+</body>
+</html>
